@@ -2649,6 +2649,8 @@ NRI_INLINE void CommandBufferVK::DispatchIndirect(const Buffer& buffer, uint64_t
 }
 
 NRI_INLINE void CommandBufferVK::Barrier(const BarrierDesc& barrierDesc) {
+    const VkPipelineStageFlags2 unsupportedStages = m_Device.GetUnsupportedPipelineStages();
+
     // Global
     Scratch<VkMemoryBarrier2> memoryBarriers = NRI_ALLOCATE_SCRATCH(m_Device, VkMemoryBarrier2, barrierDesc.globalNum);
     for (uint32_t i = 0; i < barrierDesc.globalNum; i++) {
@@ -2656,9 +2658,9 @@ NRI_INLINE void CommandBufferVK::Barrier(const BarrierDesc& barrierDesc) {
 
         VkMemoryBarrier2& out = memoryBarriers[i];
         out = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-        out.srcStageMask = GetPipelineStageFlags(in.before.stages);
+        out.srcStageMask = GetPipelineStageFlags(in.before.stages) & ~unsupportedStages;
         out.srcAccessMask = GetAccessFlags(in.before.access);
-        out.dstStageMask = GetPipelineStageFlags(in.after.stages);
+        out.dstStageMask = GetPipelineStageFlags(in.after.stages) & ~unsupportedStages;
         out.dstAccessMask = GetAccessFlags(in.after.access);
     }
 
@@ -2671,9 +2673,9 @@ NRI_INLINE void CommandBufferVK::Barrier(const BarrierDesc& barrierDesc) {
 
         VkBufferMemoryBarrier2& out = bufferBarriers[i];
         out = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-        out.srcStageMask = GetPipelineStageFlags(in.before.stages);
+        out.srcStageMask = GetPipelineStageFlags(in.before.stages) & ~unsupportedStages;
         out.srcAccessMask = GetAccessFlags(in.before.access);
-        out.dstStageMask = GetPipelineStageFlags(in.after.stages);
+        out.dstStageMask = GetPipelineStageFlags(in.after.stages) & ~unsupportedStages;
         out.dstAccessMask = GetAccessFlags(in.after.access);
         out.srcQueueFamilyIndex = GetQueueFamilyIndex(in.srcQueue, isConcurrent);
         out.dstQueueFamilyIndex = GetQueueFamilyIndex(in.dstQueue, isConcurrent);
@@ -2694,9 +2696,9 @@ NRI_INLINE void CommandBufferVK::Barrier(const BarrierDesc& barrierDesc) {
 
         VkImageMemoryBarrier2& out = textureBarriers[i];
         out = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        out.srcStageMask = GetPipelineStageFlags(in.before.stages);
+        out.srcStageMask = GetPipelineStageFlags(in.before.stages) & ~unsupportedStages;
         out.srcAccessMask = GetAccessFlags(in.before.access);
-        out.dstStageMask = GetPipelineStageFlags(in.after.stages);
+        out.dstStageMask = GetPipelineStageFlags(in.after.stages) & ~unsupportedStages;
         out.dstAccessMask = GetAccessFlags(in.after.access);
         out.oldLayout = GetImageLayout(in.before.layout);
         out.newLayout = GetImageLayout(in.after.layout);
@@ -2722,6 +2724,51 @@ NRI_INLINE void CommandBufferVK::Barrier(const BarrierDesc& barrierDesc) {
 
         if (m_RenderPass && in.after.layout == Layout::INPUT_ATTACHMENT)
             isRegionLocal = true;
+    }
+
+    // Without "synchronization2" (a wrapped device with unknown features): a Vulkan 1.0 barrier with the union of the stages
+    if (!m_Device.m_IsSupported.synchronization2) {
+        VkPipelineStageFlags srcStages = 0;
+        VkPipelineStageFlags dstStages = 0;
+
+        Scratch<VkMemoryBarrier> memoryBarriers1 = NRI_ALLOCATE_SCRATCH(m_Device, VkMemoryBarrier, barrierDesc.globalNum);
+        for (uint32_t i = 0; i < barrierDesc.globalNum; i++) {
+            const VkMemoryBarrier2& in = memoryBarriers[i];
+            memoryBarriers1[i] = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, GetAccessFlags1(in.srcAccessMask), GetAccessFlags1(in.dstAccessMask)};
+            srcStages |= GetPipelineStageFlags1(in.srcStageMask);
+            dstStages |= GetPipelineStageFlags1(in.dstStageMask);
+        }
+
+        Scratch<VkBufferMemoryBarrier> bufferBarriers1 = NRI_ALLOCATE_SCRATCH(m_Device, VkBufferMemoryBarrier, barrierDesc.bufferNum);
+        for (uint32_t i = 0; i < barrierDesc.bufferNum; i++) {
+            const VkBufferMemoryBarrier2& in = bufferBarriers[i];
+            bufferBarriers1[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, GetAccessFlags1(in.srcAccessMask), GetAccessFlags1(in.dstAccessMask),
+                in.srcQueueFamilyIndex, in.dstQueueFamilyIndex, in.buffer, in.offset, in.size};
+            srcStages |= GetPipelineStageFlags1(in.srcStageMask);
+            dstStages |= GetPipelineStageFlags1(in.dstStageMask);
+        }
+
+        Scratch<VkImageMemoryBarrier> textureBarriers1 = NRI_ALLOCATE_SCRATCH(m_Device, VkImageMemoryBarrier, barrierDesc.textureNum);
+        for (uint32_t i = 0; i < barrierDesc.textureNum; i++) {
+            const VkImageMemoryBarrier2& in = textureBarriers[i];
+            textureBarriers1[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, GetAccessFlags1(in.srcAccessMask), GetAccessFlags1(in.dstAccessMask),
+                in.oldLayout, in.newLayout, in.srcQueueFamilyIndex, in.dstQueueFamilyIndex, in.image, in.subresourceRange};
+            srcStages |= GetPipelineStageFlags1(in.srcStageMask);
+            dstStages |= GetPipelineStageFlags1(in.dstStageMask);
+        }
+
+        // No stages: "TOP_OF_PIPE" in the first scope and "BOTTOM_OF_PIPE" in the second scope mean none
+        if (!srcStages)
+            srcStages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        if (!dstStages)
+            dstStages = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+
+        const VkDependencyFlags dependencyFlags = isRegionLocal ? VK_DEPENDENCY_BY_REGION_BIT : 0;
+
+        const auto& vk = m_Device.GetDispatchTable();
+        vk.CmdPipelineBarrier(m_Handle, srcStages, dstStages, dependencyFlags, barrierDesc.globalNum, memoryBarriers1, barrierDesc.bufferNum, bufferBarriers1, barrierDesc.textureNum, textureBarriers1);
+
+        return;
     }
 
     // Submit
@@ -2753,7 +2800,10 @@ NRI_INLINE void CommandBufferVK::EndQuery(QueryPool& queryPool, uint32_t offset)
     if (queryPoolVK.GetType() == VK_QUERY_TYPE_TIMESTAMP) {
         // TODO: https://registry.khronos.org/vulkan/specs/latest/man/html/vkCmdWriteTimestamp.html
         // https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html
-        vk.CmdWriteTimestamp2(m_Handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queryPoolVK.GetHandle(), offset);
+        if (m_Device.m_IsSupported.synchronization2)
+            vk.CmdWriteTimestamp2(m_Handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queryPoolVK.GetHandle(), offset);
+        else
+            vk.CmdWriteTimestamp(m_Handle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPoolVK.GetHandle(), offset);
     } else
         vk.CmdEndQuery(m_Handle, queryPoolVK.GetHandle(), offset);
 }

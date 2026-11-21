@@ -134,6 +134,7 @@ struct IsSupported {
     uint32_t videoEncodeAV1               : 1;
     uint32_t descriptorHeap               : 1;
     uint32_t imageView2DOn3D              : 1;
+    uint32_t synchronization2             : 1;
 };
 
 static_assert(sizeof(IsSupported) == sizeof(uint32_t), "4 bytes expected");
@@ -197,6 +198,14 @@ struct DeviceVK final : public DeviceBase {
 
     inline VmaAllocator_T* GetVma() const {
         return m_Vma;
+    }
+
+    inline StageBits GetSupportedShaderStages() const {
+        return m_SupportedShaderStages;
+    }
+
+    inline VkPipelineStageFlags2 GetUnsupportedPipelineStages() const {
+        return m_UnsupportedPipelineStages;
     }
 
     template <typename Implementation, typename Interface, typename... Args>
@@ -296,7 +305,7 @@ private:
     void ProcessInstanceExtensions(Vector<const char*>& desiredInstanceExts);
     void ProcessDeviceExtensions(Vector<const char*>& desiredDeviceExts, bool disableRayTracing, DeviceLostInfoLevel deviceLostInfoLevel);
     void ReportMemoryTypes();
-    Result CreateInstance(bool enableGraphicsAPIValidation, const Vector<const char*>& desiredInstanceExts);
+    Result CreateInstance(bool enableGraphicsAPIValidation, const Vector<const char*>& desiredInstanceExts, const void* instanceCreateInfoNext);
     Result ResolvePreInstanceDispatchTable();
     Result ResolveInstanceDispatchTable(const Vector<const char*>& desiredInstanceExts);
     Result ResolveDispatchTable(const Vector<const char*>& desiredDeviceExts);
@@ -333,6 +342,8 @@ private:
     uint32_t m_MinorVersion = 0;
     VkTimeDomainKHR m_CalibratedTimestampCPUTimeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
     uint64_t m_NonCoherentAtomSize = 1;
+    VkPipelineStageFlags2 m_UnsupportedPipelineStages = 0;
+    StageBits m_SupportedShaderStages = StageBits::ALL_SHADERS;
     DeviceLostDump m_DeviceLostDump = {};
     bool m_OwnsNativeObjects = true;
     bool m_IsMemoryZeroInitializationEnabled = false;

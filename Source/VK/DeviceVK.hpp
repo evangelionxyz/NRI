@@ -655,6 +655,9 @@ void DeviceVK::ProcessDeviceExtensions(Vector<const char*>& desiredDeviceExts, b
     APPEND_EXT(true, VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME);
     APPEND_EXT(true, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     APPEND_EXT(true, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
+#ifndef _WIN32
+    APPEND_EXT(true, VK_EXT_HDR_METADATA_EXTENSION_NAME);
+#endif
     APPEND_EXT(true, VK_EXT_IMAGE_SLICED_VIEW_OF_3D_EXTENSION_NAME);
     APPEND_EXT(true, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     APPEND_EXT(true, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
@@ -769,7 +772,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         if (!isWrapper) {
             ProcessInstanceExtensions(desiredInstanceExts);
 
-            res = CreateInstance(desc.enableGraphicsAPIValidation, desiredInstanceExts);
+            res = CreateInstance(desc.enableGraphicsAPIValidation, desiredInstanceExts, desc.vkInstanceCreateInfoNext);
             if (res != Result::SUCCESS)
                 return res;
         }
@@ -784,27 +787,23 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         m_PhysicalDevice = (VkPhysicalDevice)descVK.vkPhysicalDevice;
 
         if (!isWrapper) {
-            uint32_t deviceGroupNum = 0;
-            VkResult vkResult = m_VK.EnumeratePhysicalDeviceGroups(m_Instance, &deviceGroupNum, nullptr);
-            NRI_RETURN_ON_BAD_VKRESULT(this, vkResult, "vkEnumeratePhysicalDeviceGroups");
+            // Physical devices, not groups: a device is created on one physical device, and some overlay layers (RTSS) know only physical devices returned by "vkEnumeratePhysicalDevices"
+            uint32_t physicalDeviceNum = 0;
+            VkResult vkResult = m_VK.EnumeratePhysicalDevices(m_Instance, &physicalDeviceNum, nullptr);
+            NRI_RETURN_ON_BAD_VKRESULT(this, vkResult, "vkEnumeratePhysicalDevices");
 
-            Scratch<VkPhysicalDeviceGroupProperties> deviceGroups = NRI_ALLOCATE_SCRATCH(*this, VkPhysicalDeviceGroupProperties, deviceGroupNum);
-            for (uint32_t j = 0; j < deviceGroupNum; j++) {
-                deviceGroups[j].sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES;
-                deviceGroups[j].pNext = nullptr;
-            }
-
-            vkResult = m_VK.EnumeratePhysicalDeviceGroups(m_Instance, &deviceGroupNum, deviceGroups);
-            NRI_RETURN_ON_BAD_VKRESULT(this, vkResult, "vkEnumeratePhysicalDeviceGroups");
+            Scratch<VkPhysicalDevice> physicalDevices = NRI_ALLOCATE_SCRATCH(*this, VkPhysicalDevice, physicalDeviceNum);
+            vkResult = m_VK.EnumeratePhysicalDevices(m_Instance, &physicalDeviceNum, physicalDevices);
+            NRI_RETURN_ON_BAD_VKRESULT(this, vkResult, "vkEnumeratePhysicalDevices");
 
             uint32_t i = 0;
-            for (i = 0; i < deviceGroupNum; i++) {
+            for (i = 0; i < physicalDeviceNum; i++) {
                 VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
 
                 VkPhysicalDeviceIDProperties idProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
                 props.pNext = &idProps;
 
-                m_VK.GetPhysicalDeviceProperties2(deviceGroups[i].physicalDevices[0], &props);
+                m_VK.GetPhysicalDeviceProperties2(physicalDevices[i], &props);
 
                 uint32_t majorVersion = VK_API_VERSION_MAJOR(props.properties.apiVersion);
                 m_MinorVersion = std::min(VK_API_VERSION_MINOR(props.properties.apiVersion), VK_API_VERSION_MINOR(m_InstanceVersion));
@@ -820,12 +819,9 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
                     break;
             }
 
-            NRI_RETURN_ON_FAILURE(this, i != deviceGroupNum, Result::INVALID_ARGUMENT, "Can't create a device: physical device not found");
+            NRI_RETURN_ON_FAILURE(this, i != physicalDeviceNum, Result::INVALID_ARGUMENT, "Can't create a device: physical device not found");
 
-            if (deviceGroups[i].physicalDeviceCount > 1 && deviceGroups[i].subsetAllocation == VK_FALSE)
-                NRI_REPORT_WARNING(this, "The device group does not support memory allocation on a subset of the physical devices");
-
-            m_PhysicalDevice = deviceGroups[i].physicalDevices[0];
+            m_PhysicalDevice = physicalDevices[i];
         }
     }
 
@@ -1012,7 +1008,13 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
     if (desc.deviceLostInfoLevel != DeviceLostInfoLevel::NONE && IsExtensionSupported(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, desiredDeviceExts))
         PNEXTCHAIN_APPEND_STRUCT(DeviceFaultFeatures);
 
-    m_VK.GetPhysicalDeviceFeatures2(m_PhysicalDevice, &features);
+    const bool unknownFeatures = isWrapper && descVK.unknownFeatures;
+    if (unknownFeatures) {
+        VkPhysicalDeviceFeatures2 coreFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        m_VK.GetPhysicalDeviceFeatures2(m_PhysicalDevice, &coreFeatures);
+        features.features = coreFeatures.features;
+    } else
+        m_VK.GetPhysicalDeviceFeatures2(m_PhysicalDevice, &features);
 
     if (m_MinorVersion < 3) {
         features13.dynamicRendering = DynamicRenderingFeatures.dynamicRendering;
@@ -1021,6 +1023,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         features13.robustImageAccess = ImageRobustnessFeatures.robustImageAccess;
         features13.shaderIntegerDotProduct = ShaderIntegerDotProductFeatures.shaderIntegerDotProduct;
         features13.pipelineCreationCacheControl = PipelineCreationCacheControlFeatures.pipelineCreationCacheControl;
+        features13.subgroupSizeControl = SubgroupSizeControlFeatures.subgroupSizeControl;
     }
 
     if (m_MinorVersion < 4) {
@@ -1037,7 +1040,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         features14.hostImageCopy = HostImageCopyFeatures.hostImageCopy;
     }
 
-    if (m_MinorVersion > 2)
+    if (m_MinorVersion > 2 && !unknownFeatures)
         ExtendedDynamicStateFeatures.extendedDynamicState = true;
 
     m_IsSupported.maintenance4 = features13.maintenance4;
@@ -1049,11 +1052,12 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
     m_IsSupported.maintenance10 = Maintenance10Features.maintenance10;
     m_IsSupported.deviceAddress = features12.bufferDeviceAddress;
     m_IsSupported.dynamicRendering = features13.dynamicRendering;
-    m_IsSupported.storeOpNone = m_MinorVersion >= 3 ||
+    m_IsSupported.storeOpNone = (m_MinorVersion >= 3 && !unknownFeatures) ||
         IsExtensionSupported(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, desiredDeviceExts) ||
         IsExtensionSupported(VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME, desiredDeviceExts) ||
         IsExtensionSupported(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME, desiredDeviceExts);
-    m_IsSupported.copyCommands2 = m_MinorVersion > 2 || IsExtensionSupported(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME, desiredDeviceExts);
+    m_IsSupported.copyCommands2 = (m_MinorVersion > 2 && !unknownFeatures) || IsExtensionSupported(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME, desiredDeviceExts);
+    m_IsSupported.synchronization2 = features13.synchronization2;
     m_IsSupported.swapChainMutableFormat = IsExtensionSupported(VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME, desiredDeviceExts);
     m_IsSupported.presentId = PresentIdFeatures.presentId;
     m_IsSupported.memoryPriority = MemoryPriorityFeatures.memoryPriority;
@@ -1082,7 +1086,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
     m_IsMemoryZeroInitializationEnabled = desc.enableMemoryZeroInitialization && ZeroInitializeDeviceMemoryFeatures.zeroInitializeDeviceMemory;
 
     // Check hard requirements
-    NRI_RETURN_ON_FAILURE(this, features13.synchronization2, Result::UNSUPPORTED, "'synchronization2' is not supported");
+    NRI_RETURN_ON_FAILURE(this, features13.synchronization2 || unknownFeatures, Result::UNSUPPORTED, "'synchronization2' is not supported");
 
     // Check soft requirement
     if (!ExtendedDynamicStateFeatures.extendedDynamicState)
@@ -1264,7 +1268,8 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         if (m_MinorVersion < 3) {
             props13.maxBufferSize = Maintenance4Props.maxBufferSize;
             props13.minSubgroupSize = SubgroupSizeControlProps.minSubgroupSize;
-            props13.maxSubgroupSize = SubgroupSizeControlProps.minSubgroupSize;
+            props13.maxSubgroupSize = SubgroupSizeControlProps.maxSubgroupSize;
+            props13.requiredSubgroupSizeStages = SubgroupSizeControlProps.requiredSubgroupSizeStages;
         }
 
         if (m_MinorVersion < 4) {
@@ -1603,6 +1608,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         m_Desc.features.presentFromCompute = true;
         m_Desc.features.waitableSwapChain = m_Desc.features.swapChain != 0 && PresentIdFeatures.presentId != 0 && PresentWaitFeatures.presentWait != 0;
         m_Desc.features.resizableSwapChain = m_Desc.features.swapChain != 0 && m_IsSupported.swapChainMaintenance1 != 0;
+        m_Desc.features.latestReadySwapChain = m_Desc.features.swapChain != 0 && m_IsSupported.fifoLatestReady != 0;
         m_Desc.features.layerBasedMultiview = features11.multiview;
         m_Desc.features.textureCompressionBC = features.features.textureCompressionBC;
         m_Desc.features.textureCompressionETC2 = features.features.textureCompressionETC2;
@@ -1659,6 +1665,33 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         m_Desc.features.tessellationShader = features.features.tessellationShader != 0;
         m_Desc.features.geometryShader = features.features.geometryShader != 0;
         m_Desc.features.meshShader = MeshShaderFeatures.meshShader != 0 && MeshShaderFeatures.taskShader != 0;
+
+        // Remove unavailable shader stages from umbrella masks and explicit visibility masks.
+        if (!features.features.tessellationShader) {
+            m_SupportedShaderStages &= ~StageBits::TESSELLATION_SHADERS;
+            m_UnsupportedPipelineStages |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
+        }
+
+        if (!features.features.geometryShader) {
+            m_SupportedShaderStages &= ~StageBits::GEOMETRY_SHADER;
+            m_UnsupportedPipelineStages |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+        }
+
+        if (!MeshShaderFeatures.taskShader) {
+            m_SupportedShaderStages &= ~StageBits::TASK_SHADER;
+            m_UnsupportedPipelineStages |= VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
+        }
+
+        if (!MeshShaderFeatures.meshShader) {
+            m_SupportedShaderStages &= ~StageBits::MESH_SHADER;
+            m_UnsupportedPipelineStages |= VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
+        }
+
+        if (!RayTracingPipelineFeatures.rayTracingPipeline) {
+            m_SupportedShaderStages &= ~StageBits::RAY_TRACING_SHADERS;
+            m_UnsupportedPipelineStages |= VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+        }
+
         m_Desc.features.lowLatency = m_IsSupported.presentId != 0 && IsExtensionSupported(VK_NV_LOW_LATENCY_2_EXTENSION_NAME, desiredDeviceExts);
         m_Desc.features.componentSwizzle = true;
         m_Desc.features.independentFrontAndBackStencilReferenceAndMasks = true;
@@ -1688,6 +1721,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
         m_Desc.features.extendedDynamicState = ExtendedDynamicStateFeatures.extendedDynamicState;
         m_Desc.features.unifiedTextureLayouts = UnifiedImageLayoutsFeatures.unifiedImageLayouts;
         m_Desc.features.resourceAliasing = true;
+        m_Desc.features.waveLaneNumControl = features13.subgroupSizeControl && (props13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
 
         const VkVideoCodecOperationFlagsKHR decodeCodecOperations = m_IsSupported.videoMaintenance1 ? GetVideoCodecOperations(true, false) : 0;
         m_Desc.videoFeatures.decode.H264 = (decodeCodecOperations & VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR) != 0;
@@ -2081,7 +2115,7 @@ void DeviceVK::GetMicromapBuildSizesInfo(const MicromapDesc& micromapDesc, VkMic
     vk.GetMicromapBuildSizesEXT(m_Device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &sizesInfo);
 }
 
-Result DeviceVK::CreateInstance(bool enableGraphicsAPIValidation, const Vector<const char*>& desiredInstanceExts) {
+Result DeviceVK::CreateInstance(bool enableGraphicsAPIValidation, const Vector<const char*>& desiredInstanceExts, const void* instanceCreateInfoNext) {
     Vector<const char*> layers(GetStdAllocator());
     if (enableGraphicsAPIValidation)
         layers.push_back("VK_LAYER_KHRONOS_validation");
@@ -2133,6 +2167,9 @@ Result DeviceVK::CreateInstance(bool enableGraphicsAPIValidation, const Vector<c
 
     if (enableGraphicsAPIValidation)
         PNEXTCHAIN_APPEND_STRUCT(validationFeatures);
+
+    // Caller's structures go last
+    *_tail = instanceCreateInfoNext;
 
     vkResult = m_VK.CreateInstance(&instanceCreateInfo, m_AllocationCallbackPtr, &m_Instance);
     NRI_RETURN_ON_BAD_VKRESULT(this, vkResult, "vkCreateInstance");
@@ -2277,7 +2314,7 @@ Result DeviceVK::ResolveInstanceDispatchTable(const Vector<const char*>& desired
     GET_INSTANCE_FUNC(GetPhysicalDeviceExternalSemaphoreProperties);
     GET_INSTANCE_FUNC(CreateDevice);
     GET_INSTANCE_FUNC(GetDeviceQueue2);
-    GET_INSTANCE_FUNC(EnumeratePhysicalDeviceGroups);
+    GET_INSTANCE_FUNC(EnumeratePhysicalDevices);
     GET_INSTANCE_FUNC(GetPhysicalDeviceProperties2);
     GET_INSTANCE_FUNC(GetPhysicalDeviceFeatures2);
     GET_INSTANCE_FUNC(GetPhysicalDeviceQueueFamilyProperties2);
@@ -2363,6 +2400,7 @@ Result DeviceVK::ResolveDispatchTable(const Vector<const char*>& desiredDeviceEx
     GET_DEVICE_CORE_FUNC(MapMemory);
     GET_DEVICE_CORE_FUNC(FlushMappedMemoryRanges);
     GET_DEVICE_CORE_FUNC(InvalidateMappedMemoryRanges);
+    GET_DEVICE_CORE_FUNC(QueueSubmit);
     GET_DEVICE_CORE_FUNC(QueueWaitIdle);
     GET_DEVICE_CORE_FUNC(ResetCommandPool);
     GET_DEVICE_CORE_FUNC(ResetDescriptorPool);
@@ -2400,6 +2438,8 @@ Result DeviceVK::ResolveDispatchTable(const Vector<const char*>& desiredDeviceEx
     GET_DEVICE_CORE_FUNC(CmdCopyImageToBuffer);
     GET_DEVICE_CORE_FUNC(CmdResetQueryPool);
     GET_DEVICE_CORE_FUNC(CmdFillBuffer);
+    GET_DEVICE_CORE_FUNC(CmdPipelineBarrier);
+    GET_DEVICE_CORE_FUNC(CmdWriteTimestamp);
     GET_DEVICE_CORE_FUNC(CmdBeginRenderPass);
     GET_DEVICE_CORE_FUNC(CmdEndRenderPass);
     GET_DEVICE_CORE_FUNC(EndCommandBuffer);
@@ -2471,6 +2511,11 @@ Result DeviceVK::ResolveDispatchTable(const Vector<const char*>& desiredDeviceEx
 
     if (IsExtensionSupported(VK_KHR_PRESENT_WAIT_EXTENSION_NAME, desiredDeviceExts))
         GET_DEVICE_FUNC(WaitForPresentKHR);
+
+#ifndef _WIN32
+    if (IsExtensionSupported(VK_EXT_HDR_METADATA_EXTENSION_NAME, desiredDeviceExts))
+        GET_DEVICE_FUNC(SetHdrMetadataEXT);
+#endif
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
     if (IsExtensionSupported(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, desiredDeviceExts))

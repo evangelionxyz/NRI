@@ -134,9 +134,8 @@ Result SwapChainVK::Create(const SwapChainDesc& swapChainDesc) {
             if (s.surfaceFormat.format != VK_FORMAT_R16G16B16A16_SFLOAT)
                 return 0;
 
-            uint32_t priority = s.surfaceFormat.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? 20 : 10;
-
-            return priority;
+            // Only scRGB (extended range, linear)
+            return s.surfaceFormat.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? 1 : 0;
         };
 
         auto priority_BT709_G22_8BIT = [](const VkSurfaceFormat2KHR& s) -> uint32_t {
@@ -172,15 +171,11 @@ Result SwapChainVK::Create(const SwapChainDesc& swapChainDesc) {
         };
 
         auto priority_BT2020_G2084_10BIT = [](const VkSurfaceFormat2KHR& s) -> uint32_t {
-            uint32_t priority = 0;
-            if (s.surfaceFormat.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
-                priority = 1;
-            else
+            if (s.surfaceFormat.format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
                 return 0;
 
-            priority += s.surfaceFormat.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 10 : 0;
-
-            return priority;
+            // Only HDR10 (BT.2020 primaries, PQ)
+            return s.surfaceFormat.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 1 : 0;
         };
 
         switch (swapChainDesc.format) {
@@ -209,6 +204,18 @@ Result SwapChainVK::Create(const SwapChainDesc& swapChainDesc) {
                 break;
         }
 
+        // HDR formats don't fall back to another color space: the content would be shown wrong, and the texture format wouldn't tell
+        uint32_t priority = 1;
+        if (swapChainDesc.format == SwapChainFormat::BT709_G10_16BIT)
+            priority = formatNum ? priority_BT709_G22_16BIT(surfaceFormats[0]) : 0;
+        else if (swapChainDesc.format == SwapChainFormat::BT2020_G2084_10BIT)
+            priority = formatNum ? priority_BT2020_G2084_10BIT(surfaceFormats[0]) : 0;
+
+        if (priority == 0) {
+            NRI_REPORT_WARNING(&m_Device, "The surface has no format in the color space of 'swapChainDesc.format=%u'", (uint32_t)swapChainDesc.format);
+            return Result::UNSUPPORTED;
+        }
+
         surfaceFormat = surfaceFormats[0];
     }
 
@@ -230,8 +237,13 @@ Result SwapChainVK::Create(const SwapChainDesc& swapChainDesc) {
         VkResult vkResult = vk.GetPhysicalDeviceSurfacePresentModesKHR(m_Device, m_Surface, &surfacePresentModeNum, surfacePresentModes.data());
         NRI_RETURN_ON_BAD_VKRESULT(&m_Device, vkResult, "vkGetPhysicalDeviceSurfacePresentModesKHR");
 
+        // "LATEST_READY" with "VSYNC": queued like "FIFO", but the newest ready image is taken at vblank
+        bool latestReady = (swapChainDesc.flags & SwapChainBits::LATEST_READY) && m_Device.m_IsSupported.fifoLatestReady;
+        VkPresentModeKHR cappedMode = (swapChainDesc.flags & SwapChainBits::ALLOW_TEARING) ? VK_PRESENT_MODE_FIFO_RELAXED_KHR : VK_PRESENT_MODE_FIFO_KHR;
+
         const VkPresentModeKHR cappedModes[] = {
-            (swapChainDesc.flags & SwapChainBits::ALLOW_TEARING) ? VK_PRESENT_MODE_FIFO_RELAXED_KHR : VK_PRESENT_MODE_FIFO_KHR,
+            latestReady ? VK_PRESENT_MODE_FIFO_LATEST_READY_EXT : cappedMode,
+            cappedMode,
             VK_PRESENT_MODE_FIFO_KHR, // guaranteed to be supported
         };
 
@@ -410,6 +422,26 @@ Result SwapChainVK::Create(const SwapChainDesc& swapChainDesc) {
         NRI_RETURN_ON_BAD_VKRESULT(&m_Device, vkResult, "vkCreateSwapchainKHR");
     }
 
+#ifndef _WIN32
+    // HDR metadata
+    const bool isHdr = swapChainDesc.format == SwapChainFormat::BT709_G10_16BIT || swapChainDesc.format == SwapChainFormat::BT2020_G2084_10BIT;
+    if (isHdr && swapChainDesc.hdrMetadata && vk.SetHdrMetadataEXT) {
+        const HdrMetadata& hdrMetadata = *swapChainDesc.hdrMetadata;
+
+        VkHdrMetadataEXT metadata = {VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+        metadata.displayPrimaryRed = {hdrMetadata.redPrimary.x, hdrMetadata.redPrimary.y};
+        metadata.displayPrimaryGreen = {hdrMetadata.greenPrimary.x, hdrMetadata.greenPrimary.y};
+        metadata.displayPrimaryBlue = {hdrMetadata.bluePrimary.x, hdrMetadata.bluePrimary.y};
+        metadata.whitePoint = {hdrMetadata.whitePoint.x, hdrMetadata.whitePoint.y};
+        metadata.maxLuminance = hdrMetadata.maxLuminance;
+        metadata.minLuminance = hdrMetadata.minLuminance;
+        metadata.maxContentLightLevel = hdrMetadata.maxContentLightLevel;
+        metadata.maxFrameAverageLightLevel = hdrMetadata.maxFrameAverageLightLevel;
+
+        vk.SetHdrMetadataEXT(m_Device, 1, &m_Handle, &metadata);
+    }
+#endif
+
     { // Textures
         uint32_t imageNum = 0;
         vk.GetSwapchainImagesKHR(m_Device, m_Handle, &imageNum, nullptr);
@@ -452,6 +484,9 @@ Result SwapChainVK::Create(const SwapChainDesc& swapChainDesc) {
         m_Flags &= ~SwapChainBits::ALLOW_LOW_LATENCY;
     if (!m_Device.GetDesc().features.waitableSwapChain)
         m_Flags &= ~SwapChainBits::WAITABLE;
+
+    if (presentMode != VK_PRESENT_MODE_FIFO_LATEST_READY_EXT)
+        m_Flags &= ~SwapChainBits::LATEST_READY;
 
     return Result::SUCCESS;
 }
