@@ -132,12 +132,15 @@ Result TextureVK::Create(const TextureVKDesc& textureVKDesc) {
 Result TextureVK::AllocateAndBindMemory(MemoryLocation memoryLocation, float priority, bool committed) {
     NRI_CHECK(m_Handle, "Unexpected");
 
+    // "committed" only signals that the resource is not part of a user-managed multi-resource memory
+    // block. It must not force a dedicated VkDeviceMemory allocation: small resources still benefit
+    // from VMA sub-allocation. Only a driver requirement makes the allocation dedicated.
+    (void)committed;
+
     MemoryDesc memoryDesc = {};
     GetMemoryDesc(memoryLocation, memoryDesc);
 
     MemoryTypeInfo memoryTypeInfo = Unpack(memoryDesc.type);
-    if (memoryTypeInfo.mustBeDedicated)
-        committed = true;
 
     if (m_Desc.shared) {
         Result result = m_Device.AllocateSharedMemory(memoryDesc, priority, VK_NULL_HANDLE, m_Handle, m_SharedMemory);
@@ -164,7 +167,11 @@ Result TextureVK::AllocateAndBindMemory(MemoryLocation memoryLocation, float pri
 
     VmaAllocationCreateInfo allocationCreateInfo = {};
     allocationCreateInfo.flags = VMA_ALLOCATION_CREATE_STRATEGY_MIN_MEMORY_BIT;
-    allocationCreateInfo.flags |= committed ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
+    // A "committed" resource only needs a dedicated block when the driver actually requires one.
+    // Forcing a dedicated block for every tiny texture (e.g. 256 bytes) makes each one consume an
+    // entire VkDeviceMemory allocation, which the validation layers report as a sub-allocation
+    // warning. VMA already picks dedicated memory on its own for large resources.
+    allocationCreateInfo.flags |= memoryTypeInfo.mustBeDedicated ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
     allocationCreateInfo.flags |= IsHostVisibleMemory(memoryTypeInfo.location) ? VMA_ALLOCATION_CREATE_MAPPED_BIT : 0;
     allocationCreateInfo.priority = priority * 0.5f + 0.5f;
     allocationCreateInfo.memoryTypeBits = 1u << memoryTypeInfo.index; // "usage, requiredFlags and preferredFlags" not needed because of this

@@ -1956,12 +1956,23 @@ NRI_INLINE void CommandBufferVK::BeginRendering(const RenderingDesc& renderingDe
             }
         }
 
+        // "pClearValues" must only be supplied if at least one attachment actually clears.
+        // Passing a non-zero count with no CLEAR load op makes the validation layer drop all clear values,
+        // and some drivers mis-handle the mismatch.
+        bool hasClear = false;
+        for (const RenderPassAttachmentDesc& color : renderPassDesc.colors)
+            hasClear |= (color.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) || (color.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
+        if (renderPassDesc.hasDepth)
+            hasClear |= (renderPassDesc.depth.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) || (renderPassDesc.depth.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
+        if (renderPassDesc.hasStencil)
+            hasClear |= (renderPassDesc.stencil.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) || (renderPassDesc.stencil.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
+
         VkRenderPassBeginInfo beginInfo = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         beginInfo.renderPass = renderPass;
         beginInfo.framebuffer = framebuffer;
         beginInfo.renderArea = {{0, 0}, {renderWidth, renderHeight}};
-        beginInfo.clearValueCount = (uint32_t)framebufferDesc.attachments.size();
-        beginInfo.pClearValues = clearValues;
+        beginInfo.clearValueCount = hasClear ? (uint32_t)framebufferDesc.attachments.size() : 0;
+        beginInfo.pClearValues = hasClear ? clearValues : nullptr;
 
         const auto& vk = m_Device.GetDispatchTable();
         vk.CmdBeginRenderPass(m_Handle, &beginInfo, VK_SUBPASS_CONTENTS_INLINE);

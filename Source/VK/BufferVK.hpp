@@ -91,12 +91,15 @@ Result BufferVK::CreateDescriptorHeap(uint64_t size, uint64_t alignment) {
 Result BufferVK::AllocateAndBindMemory(MemoryLocation memoryLocation, float priority, bool committed) {
     NRI_CHECK(m_Handle, "Unexpected");
 
+    // "committed" only signals that the resource is not part of a user-managed multi-resource memory
+    // block. It must not force a dedicated VkDeviceMemory allocation: small buffers (e.g. 16 bytes)
+    // should still be sub-allocated by VMA, otherwise every one of them consumes a whole memory block.
+    (void)committed;
+
     MemoryDesc memoryDesc = {};
     GetMemoryDesc(memoryLocation, memoryDesc);
 
     MemoryTypeInfo memoryTypeInfo = Unpack(memoryDesc.type);
-    if (memoryTypeInfo.mustBeDedicated)
-        committed = true;
 
     if (m_Desc.shared) {
         Result result = m_Device.AllocateSharedMemory(memoryDesc, priority, m_Handle, VK_NULL_HANDLE, m_SharedMemory);
@@ -166,7 +169,7 @@ Result BufferVK::AllocateAndBindMemory(MemoryLocation memoryLocation, float prio
 
     VmaAllocationCreateInfo allocationCreateInfo = {};
     allocationCreateInfo.flags = VMA_ALLOCATION_CREATE_STRATEGY_MIN_MEMORY_BIT;
-    allocationCreateInfo.flags |= committed ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
+    allocationCreateInfo.flags |= memoryTypeInfo.mustBeDedicated ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
     allocationCreateInfo.flags |= IsHostVisibleMemory(memoryTypeInfo.location) ? VMA_ALLOCATION_CREATE_MAPPED_BIT : 0;
     allocationCreateInfo.priority = priority * 0.5f + 0.5f;
     allocationCreateInfo.memoryTypeBits = 1u << memoryTypeInfo.index; // "usage, requiredFlags and preferredFlags" not needed because of this
