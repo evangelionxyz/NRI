@@ -171,7 +171,7 @@ Result TextureVK::AllocateAndBindMemory(MemoryLocation memoryLocation, float pri
     // Forcing a dedicated block for every tiny texture (e.g. 256 bytes) makes each one consume an
     // entire VkDeviceMemory allocation, which the validation layers report as a sub-allocation
     // warning. VMA already picks dedicated memory on its own for large resources.
-    allocationCreateInfo.flags |= memoryTypeInfo.mustBeDedicated ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
+    allocationCreateInfo.flags |= memoryTypeInfo.mustBeDedicated ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
     allocationCreateInfo.flags |= IsHostVisibleMemory(memoryTypeInfo.location) ? VMA_ALLOCATION_CREATE_MAPPED_BIT : 0;
     allocationCreateInfo.priority = priority * 0.5f + 0.5f;
     allocationCreateInfo.memoryTypeBits = 1u << memoryTypeInfo.index; // "usage, requiredFlags and preferredFlags" not needed because of this

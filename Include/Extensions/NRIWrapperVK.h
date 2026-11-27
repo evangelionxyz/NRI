@@ -128,8 +128,9 @@ NriStruct(WrapperVKInterface) {
     Nri(Result) (NRI_CALL *CreateAccelerationStructureVK)   (NriRef(Device) device, const NriRef(AccelerationStructureVKDesc) accelerationStructureVKDesc, NriOut NriRef(AccelerationStructure*) accelerationStructure);
     // TODO-VIDEO: add CreateVideoSession
 
-    uint32_t    (NRI_CALL *GetQueueFamilyIndexVK)           (const NriRef(Queue) queue);
-    VKHandle    (NRI_CALL *GetPhysicalDeviceVK)             (const NriRef(Device) device);
+    uint32_t                (NRI_CALL *GetQueueFamilyIndexVK)           (const NriRef(Queue) queue);
+    VKNonDispatchableHandle (NRI_CALL *ExchangeQueueWaitSemaphoreVK)   (NriRef(Queue) queue, VKNonDispatchableHandle vkSemaphore, uint64_t dstStageMask);
+    VKHandle                (NRI_CALL *GetPhysicalDeviceVK)             (const NriRef(Device) device);
     VKHandle    (NRI_CALL *GetInstanceVK)                   (const NriRef(Device) device);
     void*       (NRI_CALL *GetInstanceProcAddrVK)           (const NriRef(Device) device);
     void*       (NRI_CALL *GetDeviceProcAddrVK)             (const NriRef(Device) device);

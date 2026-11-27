@@ -79,16 +79,35 @@ NRI_INLINE void QueueVK::GetCalibratedTimestamps(uint64_t& timestampGPU, uint64_
     timestampCPU = timestamps[1];
 }
 
+NRI_INLINE VkSemaphore QueueVK::ExchangePendingWaitSemaphore(VkSemaphore semaphore, VkPipelineStageFlags2 dstStageMask) {
+    ExclusiveScope lock(*m_Lock);
+    VkSemaphore prev = m_PendingWaitSemaphore;
+    m_PendingWaitSemaphore = semaphore;
+    m_PendingWaitStage = semaphore != VK_NULL_HANDLE ? dstStageMask : 0;
+    return prev;
+}
+
 NRI_INLINE Result QueueVK::Submit(const QueueSubmitDesc& queueSubmitDesc) {
     ExclusiveScope lock(*m_Lock);
     const VkPipelineStageFlags2 unsupportedStages = m_Device.GetUnsupportedPipelineStages();
 
-    Scratch<VkSemaphoreSubmitInfo> waitSemaphores = NRI_ALLOCATE_SCRATCH(m_Device, VkSemaphoreSubmitInfo, queueSubmitDesc.waitFenceNum);
+    const bool hasPendingWait = (m_PendingWaitSemaphore != VK_NULL_HANDLE);
+    const uint32_t totalWaitNum = queueSubmitDesc.waitFenceNum + (hasPendingWait ? 1u : 0u);
+
+    Scratch<VkSemaphoreSubmitInfo> waitSemaphores = NRI_ALLOCATE_SCRATCH(m_Device, VkSemaphoreSubmitInfo, totalWaitNum);
     for (uint32_t i = 0; i < queueSubmitDesc.waitFenceNum; i++) {
         waitSemaphores[i] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         waitSemaphores[i].semaphore = *(FenceVK*)queueSubmitDesc.waitFences[i].fence;
         waitSemaphores[i].value = queueSubmitDesc.waitFences[i].value;
         waitSemaphores[i].stageMask = GetPipelineStageFlags(queueSubmitDesc.waitFences[i].stages) & ~unsupportedStages;
+    }
+    if (hasPendingWait) {
+        waitSemaphores[queueSubmitDesc.waitFenceNum] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        waitSemaphores[queueSubmitDesc.waitFenceNum].semaphore = m_PendingWaitSemaphore;
+        waitSemaphores[queueSubmitDesc.waitFenceNum].value = 0;
+        waitSemaphores[queueSubmitDesc.waitFenceNum].stageMask = m_PendingWaitStage & ~unsupportedStages;
+        m_PendingWaitSemaphore = VK_NULL_HANDLE;
+        m_PendingWaitStage = 0;
     }
 
     Scratch<VkCommandBufferSubmitInfo> commandBuffers = NRI_ALLOCATE_SCRATCH(m_Device, VkCommandBufferSubmitInfo, queueSubmitDesc.commandBufferNum);
@@ -109,10 +128,10 @@ NRI_INLINE Result QueueVK::Submit(const QueueSubmitDesc& queueSubmitDesc) {
 
     // Without "synchronization2" (a wrapped device with unknown features): a Vulkan 1.0 submission with timeline semaphore values
     if (!m_Device.m_IsSupported.synchronization2) {
-        Scratch<VkSemaphore> waitSemaphores1 = NRI_ALLOCATE_SCRATCH(m_Device, VkSemaphore, queueSubmitDesc.waitFenceNum);
-        Scratch<uint64_t> waitValues = NRI_ALLOCATE_SCRATCH(m_Device, uint64_t, queueSubmitDesc.waitFenceNum);
-        Scratch<VkPipelineStageFlags> waitStages = NRI_ALLOCATE_SCRATCH(m_Device, VkPipelineStageFlags, queueSubmitDesc.waitFenceNum);
-        for (uint32_t i = 0; i < queueSubmitDesc.waitFenceNum; i++) {
+        Scratch<VkSemaphore> waitSemaphores1 = NRI_ALLOCATE_SCRATCH(m_Device, VkSemaphore, totalWaitNum);
+        Scratch<uint64_t> waitValues = NRI_ALLOCATE_SCRATCH(m_Device, uint64_t, totalWaitNum);
+        Scratch<VkPipelineStageFlags> waitStages = NRI_ALLOCATE_SCRATCH(m_Device, VkPipelineStageFlags, totalWaitNum);
+        for (uint32_t i = 0; i < totalWaitNum; i++) {
             VkPipelineStageFlags stages = GetPipelineStageFlags1(waitSemaphores[i].stageMask);
             if (!stages)
                 stages = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT; // "BOTTOM_OF_PIPE" in the second scope means none
@@ -134,14 +153,14 @@ NRI_INLINE Result QueueVK::Submit(const QueueSubmitDesc& queueSubmitDesc) {
         }
 
         VkTimelineSemaphoreSubmitInfo timelineInfo = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        timelineInfo.waitSemaphoreValueCount = queueSubmitDesc.waitFenceNum;
+        timelineInfo.waitSemaphoreValueCount = totalWaitNum;
         timelineInfo.pWaitSemaphoreValues = waitValues;
         timelineInfo.signalSemaphoreValueCount = queueSubmitDesc.signalFenceNum;
         timelineInfo.pSignalSemaphoreValues = signalValues;
 
         VkSubmitInfo submitInfo1 = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submitInfo1.pNext = &timelineInfo;
-        submitInfo1.waitSemaphoreCount = queueSubmitDesc.waitFenceNum;
+        submitInfo1.waitSemaphoreCount = totalWaitNum;
         submitInfo1.pWaitSemaphores = waitSemaphores1;
         submitInfo1.pWaitDstStageMask = waitStages;
         submitInfo1.commandBufferCount = queueSubmitDesc.commandBufferNum;
@@ -156,7 +175,7 @@ NRI_INLINE Result QueueVK::Submit(const QueueSubmitDesc& queueSubmitDesc) {
     }
 
     VkSubmitInfo2 submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submitInfo.waitSemaphoreInfoCount = queueSubmitDesc.waitFenceNum;
+    submitInfo.waitSemaphoreInfoCount = totalWaitNum;
     submitInfo.pWaitSemaphoreInfos = waitSemaphores;
     submitInfo.commandBufferInfoCount = queueSubmitDesc.commandBufferNum;
     submitInfo.pCommandBufferInfos = commandBuffers;

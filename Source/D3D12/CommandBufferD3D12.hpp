@@ -447,9 +447,18 @@ static inline bool HasVideoBufferUsage(BufferUsageBits usage) {
 static inline uint32_t GetLegacyBarrierPlaneNum(Format format, PlaneBits planes) {
     // Multi-planar YUV: "ALL", "COLOR" or "PLANE_0 | PLANE_1" requires a transition per plane subresource
     const bool isMultiPlanar = format == Format::NV12_UNORM || format == Format::P010_UNORM || format == Format::P016_UNORM;
-    const bool isAllPlanes = planes == PlaneBits::ALL || (planes & PlaneBits::COLOR) || ((planes & PlaneBits::PLANE_0) && (planes & PlaneBits::PLANE_1));
+    const bool isAllYuvPlanes = planes == PlaneBits::ALL || (planes & PlaneBits::COLOR) || ((planes & PlaneBits::PLANE_0) && (planes & PlaneBits::PLANE_1));
+    if (isMultiPlanar && isAllYuvPlanes)
+        return 2;
 
-    return (isMultiPlanar && isAllPlanes) ? 2 : 1;
+    // Depth-stencil: "ALL" or "DEPTH | STENCIL" must transition both plane 0 (depth) and plane 1 (stencil)
+    if (GetFormatProps(format).isStencil) {
+        const bool isAllDsPlanes = planes == PlaneBits::ALL || ((planes & PlaneBits::DEPTH) && (planes & PlaneBits::STENCIL));
+        if (isAllDsPlanes)
+            return 2;
+    }
+
+    return 1;
 }
 
 static inline void ConvertRects(const Rect* in, uint32_t rectNum, D3D12_RECT* out) {

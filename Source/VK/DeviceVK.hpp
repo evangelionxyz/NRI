@@ -1050,7 +1050,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
     m_IsSupported.maintenance8 = Maintenance8Features.maintenance8;
     m_IsSupported.maintenance9 = Maintenance9Features.maintenance9;
     m_IsSupported.maintenance10 = Maintenance10Features.maintenance10;
-    m_IsSupported.deviceAddress = features12.bufferDeviceAddress;
+    m_IsSupported.deviceAddress = features12.bufferDeviceAddress && (!isWrapper || IsExtensionSupported(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, desiredDeviceExts) || IsExtensionSupported(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, desiredDeviceExts));
     m_IsSupported.dynamicRendering = features13.dynamicRendering;
     m_IsSupported.storeOpNone = (m_MinorVersion >= 3 && !unknownFeatures) ||
         IsExtensionSupported(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, desiredDeviceExts) ||
@@ -1076,7 +1076,7 @@ Result DeviceVK::Create(const DeviceCreationDesc& desc, const DeviceCreationVKDe
     m_IsSupported.videoMaintenance1 = VideoMaintenance1Features.videoMaintenance1;
     m_IsSupported.videoMaintenance2 = VideoMaintenance2Features.videoMaintenance2;
     m_IsSupported.videoEncodeAV1 = VideoEncodeAV1Features.videoEncodeAV1;
-    m_IsSupported.descriptorHeap = DescriptorHeapFeatures.descriptorHeap && ShaderUntypedPointersFeatures.shaderUntypedPointers && features12.bufferDeviceAddress;
+    m_IsSupported.descriptorHeap = DescriptorHeapFeatures.descriptorHeap && ShaderUntypedPointersFeatures.shaderUntypedPointers && m_IsSupported.deviceAddress;
 #ifdef __APPLE__
     m_IsSupported.imageView2DOn3D = !IsExtensionSupported(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, desiredDeviceExts) || PortabilitySubsetFeatures.imageView2DOn3DImage;
 #else
@@ -1814,9 +1814,10 @@ void DeviceVK::FillCreateInfo(const TextureDesc& textureDesc, VkImageCreateInfo&
     const FormatProps& formatProps = GetFormatProps(textureDesc.format);
     const bool hasVideoUsage = (textureDesc.usage & (TextureUsageBits::VIDEO_DECODE | TextureUsageBits::VIDEO_ENCODE | TextureUsageBits::VIDEO_REFERENCE_ONLY)) != 0;
 
-    VkImageCreateFlags flags = hasVideoUsage ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT // typeless (basic)
-            | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT                                      // typeless (advanced)
-            | VK_IMAGE_CREATE_ALIAS_BIT;                                              // matches https://learn.microsoft.com/en-us/windows/win32/direct3d12/memory-aliasing-and-data-inheritance#data-inheritance
+    // Avoid unconditional VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT / VK_IMAGE_CREATE_ALIAS_BIT:
+    // on AMD RDNA2/RDNA3 drivers those flags disable DCC (Delta Color Compression) and HTILE
+    // (HiZ / fast depth clear) across every render target and depth buffer.
+    VkImageCreateFlags flags = 0;
 
     if (!hasVideoUsage && formatProps.blockWidth > 1 && (textureDesc.usage & TextureUsageBits::SHADER_RESOURCE_STORAGE))
         flags |= VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT; // format can be used to create a view with an uncompressed format (1 texel covers 1 block)

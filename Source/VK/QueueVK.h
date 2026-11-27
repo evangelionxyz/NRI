@@ -45,6 +45,7 @@ struct QueueVK final : public DebugNameBase {
     void EndAnnotation();
     void Annotation(const char* name, uint32_t bgra);
     void GetCalibratedTimestamps(uint64_t& timestampGPU, uint64_t& timestampCPU);
+    VkSemaphore ExchangePendingWaitSemaphore(VkSemaphore semaphore, VkPipelineStageFlags2 dstStageMask);
     Result Submit(const QueueSubmitDesc& queueSubmitDesc);
     Result WaitIdle();
 
@@ -55,6 +56,8 @@ private:
     uint32_t m_FamilyIndex = INVALID_FAMILY_INDEX;
     QueueType m_Type = QueueType(-1);
     Lock m_OwnLock; // storage used when this wrapper owns the lock
+    VkSemaphore m_PendingWaitSemaphore = VK_NULL_HANDLE;
+    VkPipelineStageFlags2 m_PendingWaitStage = 0;
 };
 
 } // namespace nri

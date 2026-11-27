@@ -1447,6 +1447,10 @@ static uint32_t NRI_CALL GetQueueFamilyIndexVK(const Queue& queue) {
     return ((QueueVK&)queue).GetFamilyIndex();
 }
 
+static VKNonDispatchableHandle NRI_CALL ExchangeQueueWaitSemaphoreVK(Queue& queue, VKNonDispatchableHandle vkSemaphore, uint64_t dstStageMask) {
+    return (VKNonDispatchableHandle)((QueueVK&)queue).ExchangePendingWaitSemaphore((VkSemaphore)vkSemaphore, (VkPipelineStageFlags2)dstStageMask);
+}
+
 static VKHandle NRI_CALL GetPhysicalDeviceVK(const Device& device) {
     return (VkPhysicalDevice)((DeviceVK&)device);
 }
@@ -1475,6 +1479,7 @@ Result DeviceVK::FillFunctionTable(WrapperVKInterface& table) const {
     table.CreateFenceVK = ::CreateFenceVK;
     table.CreateAccelerationStructureVK = ::CreateAccelerationStructureVK;
     table.GetQueueFamilyIndexVK = ::GetQueueFamilyIndexVK;
+    table.ExchangeQueueWaitSemaphoreVK = ::ExchangeQueueWaitSemaphoreVK;
     table.GetPhysicalDeviceVK = ::GetPhysicalDeviceVK;
     table.GetInstanceVK = ::GetInstanceVK;
     table.GetDeviceProcAddrVK = ::GetDeviceProcAddrVK;
